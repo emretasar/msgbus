@@ -1,0 +1,31 @@
+# Formatting rules. Run: clang-format -i <file>
+# Visual Studio and VS Code pick this file up automatically.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: true
+  AfterFunction: true
+  AfterStruct: true
+  AfterEnum: true
+  AfterNamespace: false
+  AfterControlStatement: Never
+  BeforeElse: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AccessModifierOffset: -4
+PointerAlignment: Left
+NamespaceIndentation: None
+FixNamespaceComments: true
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^"'          # project headers first
+    Priority: 1
+  - Regex: '^<gtest/'    # then third-party
+    Priority: 2
+  - Regex: '^<'          # then the standard library
+    Priority: 3
+SortIncludes: CaseSensitive

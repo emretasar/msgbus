@@ -1,0 +1,26 @@
+# Build output (all presets build into build/<preset>)
+build/
+out/
+
+# User-specific CMake presets
+CMakeUserPresets.json
+
+# IDE folders
+.vs/
+.vscode/
+.idea/
+*.user
+
+# clangd / tooling caches
+.cache/
+compile_commands.json
+
+# Testing
+Testing/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Log files written by the app
+logs/

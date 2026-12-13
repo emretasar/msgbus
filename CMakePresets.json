@@ -1,0 +1,93 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "mingw-base",
+      "hidden": true,
+      "inherits": "base",
+      "generator": "MinGW Makefiles",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "mingw-debug",
+      "displayName": "MinGW GCC Debug",
+      "inherits": "mingw-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "mingw-release",
+      "displayName": "MinGW GCC Release",
+      "inherits": "mingw-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "vs2022",
+      "displayName": "Visual Studio 2022 (x64)",
+      "inherits": "base",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "vs2022-asan",
+      "displayName": "Visual Studio 2022 (x64) + AddressSanitizer",
+      "inherits": "vs2022",
+      "cacheVariables": { "msgbus_ENABLE_ASAN": "ON" }
+    },
+    {
+      "name": "ninja-debug",
+      "displayName": "Ninja Debug",
+      "inherits": "base",
+      "generator": "Ninja",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "ninja-release",
+      "displayName": "Ninja Release",
+      "inherits": "base",
+      "generator": "Ninja",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "ninja-asan",
+      "displayName": "Ninja Debug + AddressSanitizer",
+      "inherits": "ninja-debug",
+      "cacheVariables": { "msgbus_ENABLE_ASAN": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "mingw-debug",    "configurePreset": "mingw-debug" },
+    { "name": "mingw-release",  "configurePreset": "mingw-release" },
+    { "name": "vs2022-debug",   "configurePreset": "vs2022",      "configuration": "Debug" },
+    { "name": "vs2022-release", "configurePreset": "vs2022",      "configuration": "Release" },
+    { "name": "vs2022-asan",    "configurePreset": "vs2022-asan", "configuration": "Debug" },
+    { "name": "ninja-debug",    "configurePreset": "ninja-debug" },
+    { "name": "ninja-release",  "configurePreset": "ninja-release" },
+    { "name": "ninja-asan",     "configurePreset": "ninja-asan" }
+  ],
+  "testPresets": [
+    {
+      "name": "test-base",
+      "hidden": true,
+      "output": { "outputOnFailure": true }
+    },
+    { "name": "mingw-debug",    "inherits": "test-base", "configurePreset": "mingw-debug" },
+    { "name": "mingw-release",  "inherits": "test-base", "configurePreset": "mingw-release" },
+    { "name": "vs2022-debug",   "inherits": "test-base", "configurePreset": "vs2022",      "configuration": "Debug" },
+    { "name": "vs2022-release", "inherits": "test-base", "configurePreset": "vs2022",      "configuration": "Release" },
+    { "name": "vs2022-asan",    "inherits": "test-base", "configurePreset": "vs2022-asan", "configuration": "Debug" },
+    { "name": "ninja-debug",    "inherits": "test-base", "configurePreset": "ninja-debug" },
+    { "name": "ninja-release",  "inherits": "test-base", "configurePreset": "ninja-release" },
+    { "name": "ninja-asan",     "inherits": "test-base", "configurePreset": "ninja-asan" }
+  ]
+}
