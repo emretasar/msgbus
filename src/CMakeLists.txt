@@ -13,26 +13,19 @@ set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(spdlog)
 
-# The project's library. All real code lives here so that both the app and
-# the tests can use it. Add every new .cpp file to this list.
-add_library(${PROJECT_NAME}
-    Buffer.cpp
-    tools/log.cpp
-)
-add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
-
-target_include_directories(${PROJECT_NAME}
-    PUBLIC
-        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
-)
-
-# PUBLIC: msgbus/tools/log.h includes spdlog, so everything that links to us needs it too.
-target_link_libraries(${PROJECT_NAME} PUBLIC spdlog::spdlog)
-
-# C++20 for this target and everything that links to it.
-target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
-set_target_properties(${PROJECT_NAME} PROPERTIES CXX_EXTENSIONS OFF)
-
-set_project_warnings(${PROJECT_NAME})
-enable_sanitizers(${PROJECT_NAME})
+# One static library per layer (design.md §3.2). The dependency direction is
+# strict: a layer only links to the layer below it.
+#
+#   msgbus_common  <-  msgbus_protocol  <-  msgbus_net  <-  msgbus_broker
+#                                                      <-  msgbus_client
+#
+# Each layer's .cpp files live in src/<layer>/ and its headers in
+# include/msgbus/<layer>/. Headers are always included with the layer name:
+#   #include "msgbus/common/logging.hpp"
+# A layer may only include headers from itself and the layers below it. The
+# "layering" test (cmake/CheckLayering.cmake) fails if that rule is broken.
+add_subdirectory(common)
+add_subdirectory(protocol)
+add_subdirectory(net)
+add_subdirectory(broker)
+add_subdirectory(client)

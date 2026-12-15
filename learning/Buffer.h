@@ -1,8 +1,11 @@
 #pragma once
 
+// Learning exercise, not part of the broker: a hand-written rule-of-five class.
+// The protocol's byte buffers are BufferWriter/BufferReader in src/protocol/.
+
 #include <cstddef>
 
-namespace msgbus {
+namespace msgbus::learning {
 
 // A fixed-size array of ints that owns its memory (RAII).
 // Implements the rule of five: copy makes a deep copy, move steals the memory.
@@ -30,4 +33,4 @@ private:
     std::size_t size_;
 };
 
-} // namespace msgbus
+} // namespace msgbus::learning

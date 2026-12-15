@@ -10,6 +10,12 @@ project(msgbus
     LANGUAGES CXX
 )
 
+# C++20 everywhere, set once here. No GNU extensions (-std=c++20, not gnu++20),
+# so the code stays portable between GCC, Clang and MSVC.
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
 include(Sanitizers)
@@ -32,7 +38,11 @@ if(MINGW)
     add_link_options(-static)
 endif()
 
+# The layered libraries (msgbus_common, _protocol, _net, _broker, _client).
 add_subdirectory(src)
+
+# Learning exercises that are not part of the broker (the Buffer rule-of-five class).
+add_subdirectory(learning)
 
 if(${PROJECT_NAME}_BUILD_APPS)
     add_subdirectory(apps)

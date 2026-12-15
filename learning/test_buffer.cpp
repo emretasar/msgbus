@@ -1,4 +1,4 @@
-#include "msgbus/Buffer.h"
+#include "Buffer.h"
 
 #include <gtest/gtest.h>
 
@@ -7,7 +7,7 @@
 
 namespace {
 
-using msgbus::Buffer;
+using msgbus::learning::Buffer;
 
 Buffer make_buffer(std::size_t n)
 {

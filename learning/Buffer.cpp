@@ -1,8 +1,8 @@
-#include "msgbus/Buffer.h"
+#include "Buffer.h"
 
 #include <algorithm>
 
-namespace msgbus {
+namespace msgbus::learning {
 
 // `explicit` and the default argument belong only in the header.
 Buffer::Buffer(std::size_t n) : data_(n ? new int[n]{} : nullptr), size_(n) {}
@@ -71,4 +71,4 @@ const int& Buffer::operator[](std::size_t index) const noexcept
     return data_[index];
 }
 
-} // namespace msgbus
+} // namespace msgbus::learning

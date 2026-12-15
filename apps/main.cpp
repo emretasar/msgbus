@@ -1,5 +1,5 @@
-#include "msgbus/Buffer.h"
-#include "msgbus/tools/log.h"
+#include "Buffer.h"
+#include "msgbus/common/logging.hpp"
 
 #include <cstddef>
 #include <string>
@@ -9,7 +9,7 @@
 namespace {
 
 // Formats a Buffer as "[1, 2, 3]".
-std::string to_string(const msgbus::Buffer& buffer)
+std::string to_string(const msgbus::learning::Buffer& buffer)
 {
     std::string text = "[";
     for (std::size_t i = 0; i < buffer.size(); ++i) {
@@ -21,7 +21,7 @@ std::string to_string(const msgbus::Buffer& buffer)
     return text + "]";
 }
 
-void print(std::string_view name, const msgbus::Buffer& buffer)
+void print(std::string_view name, const msgbus::learning::Buffer& buffer)
 {
     spdlog::info("{} (size {}): {}", name, buffer.size(), to_string(buffer));
 }
@@ -33,7 +33,7 @@ int main()
     msgbus::tools::log::init();
     spdlog::info("msgbus starting");
 
-    using msgbus::Buffer;
+    using msgbus::learning::Buffer;
 
     spdlog::debug("1. Create a Buffer and fill it");
     Buffer a(5);

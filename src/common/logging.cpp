@@ -1,4 +1,4 @@
-#include "msgbus/tools/log.h"
+#include "msgbus/common/logging.hpp"
 
 #include <memory>
 #include <spdlog/cfg/env.h>

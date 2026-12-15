@@ -1,5 +1,9 @@
 #pragma once
 
+// Logging setup for every msgbus program (broker, CLI, tests).
+// Moved here from include/msgbus/tools/log.h in T01; the API is unchanged.
+// Include it as "msgbus/common/logging.hpp".
+
 #include <spdlog/spdlog.h>
 #include <string>
 
@@ -26,7 +30,9 @@ struct Options
 //   - a rotating log file (logs/msgbus.log by default)
 // The SPDLOG_LEVEL environment variable overrides the level,
 // e.g. `set SPDLOG_LEVEL=trace` (cmd) or `$env:SPDLOG_LEVEL="trace"` (PowerShell).
-// Call it once, at the start of main().
+// Call it once, at the start of main(). Calling it again replaces the logger.
+// Threading: call init() and shutdown() from one thread (normally main), while no
+// other thread is logging. The spdlog::info(...) calls themselves are thread-safe.
 void init(const Options& options = {});
 
 // Flushes and closes all loggers. Call it at the end of main().

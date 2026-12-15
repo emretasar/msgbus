@@ -1,5 +1,5 @@
-add_executable(${PROJECT_NAME}_app main.cpp)
-target_link_libraries(${PROJECT_NAME}_app PRIVATE ${PROJECT_NAME}::${PROJECT_NAME})
+add_executable(msgbus_app main.cpp)
+target_link_libraries(msgbus_app PRIVATE msgbus::common msgbus::learning)
 
-set_project_warnings(${PROJECT_NAME}_app)
-enable_sanitizers(${PROJECT_NAME}_app)
+set_project_warnings(msgbus_app)
+enable_sanitizers(msgbus_app)

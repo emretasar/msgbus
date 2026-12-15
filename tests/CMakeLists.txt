@@ -11,21 +11,40 @@ set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
-# One test executable for the whole project. Add new test files here.
-add_executable(${PROJECT_NAME}_tests
-    buffer/test_buffer.cpp
+# One test executable for the whole project. Add new test files here:
+#   unit/<layer>/test_<thing>.cpp       tests of one class, no sockets
+#   integration/test_<scenario>.cpp     in-process broker + real clients
+#   support/                            helpers shared by tests (from T16 on)
+add_executable(msgbus_tests
+    unit/common/test_logging.cpp
+    ${PROJECT_SOURCE_DIR}/learning/test_buffer.cpp
 )
-target_link_libraries(${PROJECT_NAME}_tests
+
+# Tests may include headers from every layer, so they link to all of them.
+# Shared helpers in support/ are included by file name: #include "wait_for.hpp".
+target_include_directories(msgbus_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_link_libraries(msgbus_tests
     PRIVATE
-        ${PROJECT_NAME}::${PROJECT_NAME}
+        msgbus::common
+        msgbus::protocol
+        msgbus::net
+        msgbus::broker
+        msgbus::client
+        msgbus::learning
         GTest::gtest_main
 )
 
-set_project_warnings(${PROJECT_NAME}_tests)
-enable_sanitizers(${PROJECT_NAME}_tests)
+set_project_warnings(msgbus_tests)
+enable_sanitizers(msgbus_tests)
 
 # Registers every TEST() with CTest so `ctest` runs them individually.
 # PRE_TEST lists the tests when ctest runs instead of right after linking,
 # so a test binary that can't start never breaks the build itself.
 include(GoogleTest)
-gtest_discover_tests(${PROJECT_NAME}_tests DISCOVERY_MODE PRE_TEST)
+gtest_discover_tests(msgbus_tests DISCOVERY_MODE PRE_TEST)
+
+# Fails if a layer includes a header from a layer that is not below it
+# (e.g. "msgbus/net/..." inside src/protocol/). See cmake/CheckLayering.cmake.
+add_test(NAME layering
+    COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckLayering.cmake)

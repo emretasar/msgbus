@@ -88,18 +88,31 @@ You do not run all of the commands above every time.
 ## Layout
 
 ```
-CMakeLists.txt         project name, version and options
+CMakeLists.txt         project name, version, C++ standard and options
 CMakePresets.json      configure / build / test presets
-cmake/                 helper modules (compiler warnings, sanitizers)
-include/msgbus/    public headers, included as "msgbus/..."
-src/                   library code; add new .cpp files to src/CMakeLists.txt
-apps/                  executables that use the library (main.cpp)
-tests/                 GoogleTest tests; add new test files to tests/CMakeLists.txt
+cmake/                 helper modules (warnings, sanitizers, layering check)
+docs/                  design, plan, decisions (ADRs) and the MVP task list
+include/msgbus/<layer>/  headers of each layer, included as "msgbus/<layer>/<file>.hpp"
+src/common/            msgbus_common:   ids, Message, errors, names, logging
+src/protocol/          msgbus_protocol: frames, buffers, codec        (-> common)
+src/net/               msgbus_net:      Connection, TcpServer          (-> protocol)
+src/broker/            msgbus_broker:   the broker                     (-> net)
+src/client/            msgbus_client:   the client library             (-> net)
+learning/              msgbus_learning: C++ exercises (Buffer), not part of the broker
+apps/                  executables (main.cpp is a demo until msgbusd arrives)
+tests/unit/<layer>/    unit tests, one folder per layer
+tests/integration/     in-process broker + real clients
+tests/support/         helpers shared by tests
 scripts/               rename.ps1 / rename.sh for starting a new project
 ```
 
-All real code goes in the library (`src/` + `include/`), so both the app and the
-tests can use it. `main.cpp` stays thin.
+Each layer is its own static library: `.cpp` files in `src/<layer>/`, headers in
+`include/msgbus/<layer>/`. Always include with the layer name, e.g.
+`#include "msgbus/common/logging.hpp"`. A layer may only include from itself and the
+layers below it (the arrows above). The `layering` test fails, with file and line, if
+an include breaks that rule. Add new `.cpp` files to the `CMakeLists.txt` in the same
+`src/` folder, and new tests to `tests/CMakeLists.txt`. All tests build into one
+`msgbus_tests` executable.
 
 ## Options
 
@@ -115,9 +128,9 @@ Example: `cmake --preset mingw-debug -Dmsgbus_WARNINGS_AS_ERRORS=ON`
 ## Logging
 
 Msgbus logs with [spdlog](https://github.com/gabime/spdlog) (downloaded at configure
-time, like GoogleTest). Call `msgbus::tools::log::init()` once at the start of `main()`, then
-use `spdlog::info(...)`, `spdlog::debug(...)`, `spdlog::warn(...)`, `spdlog::error(...)`
-anywhere. Messages use `{}` placeholders: `spdlog::info("size is {}", n);`
+time, like GoogleTest). Include `"msgbus/common/logging.hpp"`, call
+`msgbus::tools::log::init()` once at the start of `main()`, then use `spdlog::info(...)`,
+`spdlog::debug(...)`, `spdlog::warn(...)`, `spdlog::error(...)` anywhere. Messages use `{}` placeholders: `spdlog::info("size is {}", n);`
 
 - Output goes to the console (colored) and to `logs\msgbus.log`, relative to the folder
   you run the program from. The file rotates at 5 MB and keeps 3 old files.
@@ -129,7 +142,7 @@ anywhere. Messages use `{}` placeholders: `spdlog::info("size is {}", n);`
 
 `.clang-format` holds the formatting rules and `.editorconfig` the basic editor
 settings. Visual Studio and VS Code use both automatically. From the command line:
-`clang-format -i src/**/*.cpp include/**/*.h`.
+`clang-format -i src/**/*.cpp include/**/*.hpp`.
 
 ## Troubleshooting
 
