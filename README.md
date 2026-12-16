@@ -14,7 +14,9 @@ Built with CMake and tested with GoogleTest.
   [WinLibs](https://winlibs.com/). Its `bin` folder (e.g. `C:\msys64\ucrt64\bin`) must be
   on `PATH` so `g++`, `gcc` and `mingw32-make` are found.
   Visual Studio 2022 (MSVC), and GCC or Clang on Linux, work too.
-- Internet access the first time you configure (GoogleTest is downloaded into the build folder)
+- Internet access the first time you configure. The dependencies are downloaded into the
+  build folder, each pinned to a release: spdlog, standalone Asio, CLI11 and GoogleTest
+  (see `src/CMakeLists.txt`, `apps/CMakeLists.txt`, `tests/CMakeLists.txt`)
 
 Check the tools from PowerShell or cmd:
 
@@ -114,6 +116,58 @@ an include breaks that rule. Add new `.cpp` files to the `CMakeLists.txt` in the
 `src/` folder, and new tests to `tests/CMakeLists.txt`. All tests build into one
 `msgbus_tests` executable.
 
+## Library layers
+
+The code is split into layered static libraries (design.md §3.2). An arrow means
+"links to and may include". A layer never includes anything from a layer above it.
+
+```mermaid
+flowchart BT
+    subgraph apps ["Executables"]
+        msgbusd["msgbusd<br/>(broker, T22)"]
+        cli["msgbus-cli<br/>(T29)"]
+    end
+
+    broker["<b>msgbus_broker</b><br/>Broker, Session, TopicRouter,<br/>BrokerServer"]
+    client["<b>msgbus_client</b><br/>Client (public API),<br/>CallbackDispatcher"]
+    net["<b>msgbus_net</b><br/>Connection, TcpServer"]
+    protocol["<b>msgbus_protocol</b><br/>Frame, Codec, FrameReader,<br/>BufferWriter / BufferReader"]
+    common["<b>msgbus_common</b><br/>ids, Message, errors,<br/>name validation, logging"]
+
+    spdlog[("spdlog")]
+    asio[("Asio")]
+    cli11[("CLI11")]
+
+    msgbusd --> broker
+    cli --> client
+    broker --> net
+    client --> net
+    net --> protocol
+    protocol --> common
+
+    common -.-> spdlog
+    net -.-> asio
+    msgbusd -.-> cli11
+    cli -.-> cli11
+```
+
+Solid arrows are our own libraries; dotted arrows are third-party dependencies.
+Because every link is `PUBLIC`, a layer also gets everything below it: `msgbus_broker`
+can use Asio, spdlog and the protocol types without listing them again.
+
+The same rules as a table (the `layering` test enforces the "may include" column):
+
+| Library | Folder | Links to | May include `msgbus/...` from | Third-party |
+| --- | --- | --- | --- | --- |
+| `msgbus_common` | `src/common/` | – | `common` | spdlog |
+| `msgbus_protocol` | `src/protocol/` | common | `common`, `protocol` | – |
+| `msgbus_net` | `src/net/` | protocol | `common`, `protocol`, `net` | Asio |
+| `msgbus_broker` | `src/broker/` | net | `common`, `protocol`, `net`, `broker` | (Asio via net) |
+| `msgbus_client` | `src/client/` | net | `common`, `protocol`, `net`, `client` | (Asio via net) |
+
+`msgbus_broker` and `msgbus_client` sit side by side: neither may include the other.
+They share only what is below them (the protocol and the networking code).
+
 ## Options
 
 | Option | Default | Meaning |
@@ -149,7 +203,10 @@ settings. Visual Studio and VS Code use both automatically. From the command lin
 - **C++20 errors, or `g++` 6.3 / "MinGW.org" in `g++ --version`**: that is the old
   32-bit MinGW, which cannot compile C++20. Install a MinGW-w64 GCC 11 or newer
   (WinLibs or MSYS2 UCRT64) and put its `bin` folder first on `PATH`.
-- **GoogleTest download fails with a TLS error such as "no trust anchors"**: the
+- **`AsioSmoke` tests fail, or link errors about `WSAStartup` / `AcceptEx`**: the Winsock
+  libraries (`ws2_32`, `mswsock`) aren't linked. Link through `asio::asio` (or
+  `msgbus::net`) instead of adding Asio's include folder by hand.
+- **A dependency download (e.g. GoogleTest) fails with a TLS error such as "no trust anchors"**: the
   `cmake.exe` bundled with some MinGW packages cannot verify HTTPS certificates. Use
   the official CMake from [cmake.org](https://cmake.org/download/) (check which one runs
   with `where cmake`), or point CMake at a certificate bundle:

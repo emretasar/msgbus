@@ -16,6 +16,14 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# C++20 coroutines (used with Asio) are on by default with -std=c++20 from
+# GCC 11 and /std:c++20 on MSVC. Older GCC needs -fcoroutines and has known
+# coroutine bugs, so we refuse it with a clear message instead.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 11)
+    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION} is too old: msgbus needs GCC 11 or "
+                        "newer for C++20 coroutines. See README > Troubleshooting.")
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
 include(Sanitizers)
