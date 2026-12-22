@@ -16,6 +16,7 @@ FetchContent_MakeAvailable(googletest)
 #   integration/test_<scenario>.cpp     in-process broker + real clients
 #   support/                            helpers shared by tests (from T16 on)
 add_executable(msgbus_tests
+    unit/common/test_ids.cpp
     unit/common/test_logging.cpp
     unit/net/test_asio_smoke.cpp
     ${PROJECT_SOURCE_DIR}/learning/test_buffer.cpp

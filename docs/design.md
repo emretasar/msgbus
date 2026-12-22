@@ -775,7 +775,7 @@ msgbus/
 ├── src/                        # "x.hpp/.cpp" below = include/msgbus/<layer>/x.hpp + src/<layer>/x.cpp
 │   ├── common/                 # -> msgbus_common
 │   │   ├── message.hpp/.cpp
-│   │   ├── ids.hpp             # StrongId<Tag>, IdGenerator
+│   │   ├── ids.hpp             # IdBase -> SessionId, SubscriptionId, MessageId; IdGenerator
 │   │   ├── names.hpp/.cpp      # topic/queue/pattern validation
 │   │   ├── errors.hpp/.cpp     # ErrorCode, error_category, ProtocolError
 │   │   └── logging.hpp/.cpp

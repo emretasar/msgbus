@@ -140,7 +140,7 @@ flowchart LR
 ### Component B — Common (`msgbus_common`)
 
 #### T03 · Strong ids and IdGenerator ★ · 2 h · deps: T01
-**Description.** `include/msgbus/common/ids.hpp`: a template `StrongId<Tag>` wrapping a `uint64_t`, with explicit construction, `value()`, `operator<=>`, `std::hash` specialisation, and `fmt` formatting so spdlog can print it. Aliases: `SessionId`, `SubscriptionId`, `MessageId`. `0` means "invalid". `IdGenerator<Id>` hands out 1, 2, 3, … It isn't thread-safe; each owner uses it on its own strand.
+**Description.** `include/msgbus/common/ids.hpp`: a base class `IdBase` holding a `uint64_t` (`value()`, `valid()`, comparison; constructors and copy assignment are `protected`, so it can't be created, sliced or assigned through on its own) and three child classes `SessionId`, `SubscriptionId`, `MessageId`, each with an explicit constructor and its own `operator<=>` so different id types can't be compared. Shared `format_as` (spdlog printing) and `IdHash` (used by the `std::hash` specialisations). Chosen over a `StrongId<Tag>` template for readability; a test checks that all three behave the same. `0` means "invalid". `IdGenerator<Id>` hands out 1, 2, 3, … It isn't thread-safe; each owner uses it on its own strand.
 
 **Pass conditions:** different id types can't be mixed (assigning a `SessionId` to a `SubscriptionId` doesn't compile), ids work as `unordered_map` keys, and `spdlog::info("{}", id)` compiles.
 **Test cases:** generator starts at 1 and increments; default-constructed id is invalid (`!id.valid()`); equal and ordered comparisons work; usable in `std::unordered_set`; a compile-time check with `static_assert(!std::is_convertible_v<SessionId, SubscriptionId>)`.
