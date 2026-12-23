@@ -2,6 +2,7 @@
 # (ids, Message, errors, name validation, logging). No networking here.
 add_library(msgbus_common
     logging.cpp
+    message.cpp
 )
 add_library(msgbus::common ALIAS msgbus_common)
 

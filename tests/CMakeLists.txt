@@ -18,6 +18,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(msgbus_tests
     unit/common/test_ids.cpp
     unit/common/test_logging.cpp
+    unit/common/test_message.cpp
     unit/net/test_asio_smoke.cpp
     ${PROJECT_SOURCE_DIR}/learning/test_buffer.cpp
 )
