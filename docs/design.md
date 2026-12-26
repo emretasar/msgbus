@@ -181,6 +181,27 @@ Binary, length-prefixed frames over TCP. TCP is a byte stream, so **framing** is
 
 **Session lifecycle:** first frame must be CONNECT (within `handshake_timeout`, default 5 s) or the broker closes the socket. Either side sends PING if idle for `heartbeat_s`; no traffic for `2 × heartbeat_s` → connection is considered dead.
 
+**Error codes** (`u16 code` in ERROR, `u16 reason` in DISCONNECT; `msgbus::ErrorCode` in `common/errors.hpp`). Codes below 1000 go over the wire and must never be renumbered. Codes from 1000 up exist only inside the client library.
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | `Ok` | No error; reason for a normal DISCONNECT |
+| 1 | `MalformedFrame` | Bytes don't form a valid frame or message |
+| 2 | `UnsupportedVersion` | Unknown protocol version in the frame header |
+| 3 | `FrameTooLarge` | Frame exceeds `max_frame_size` |
+| 4 | `NotConnected` | Request arrived before CONNECT |
+| 5 | `AlreadyConnected` | Second CONNECT on the same connection |
+| 6 | `InvalidName` | Topic, queue or pattern breaks §4.4 |
+| 7 | `UnknownSubscription` | Subscription id doesn't exist |
+| 8 | `NotSupported` | Valid but not implemented yet (e.g. wildcards in the MVP) |
+| 9 | `SlowConsumer` | DISCONNECT reason: client reads too slowly |
+| 100 | `InternalError` | Unexpected broker failure |
+| 1000 | `Timeout` | Client only: no reply in time |
+| 1001 | `ConnectionClosed` | Client only: connection closed while waiting |
+| 1002 | `ConnectFailed` | Client only: could not reach the broker |
+
+Decode and validation failures throw `msgbus::ProtocolError`, which carries one of these codes; the network layer turns it into an ERROR frame.
+
 ### 4.4 Name rules
 - Topic / queue names: 1–255 bytes; segments match `[A-Za-z0-9_-]+`; max 32 segments.
 - Patterns additionally allow `*` as a whole segment and `#` as the last segment.

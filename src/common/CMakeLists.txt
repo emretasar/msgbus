@@ -1,6 +1,7 @@
 # msgbus_common: types and helpers shared by every other layer
 # (ids, Message, errors, name validation, logging). No networking here.
 add_library(msgbus_common
+    errors.cpp
     logging.cpp
     message.cpp
     names.cpp
