@@ -3,6 +3,7 @@
 add_library(msgbus_common
     logging.cpp
     message.cpp
+    names.cpp
 )
 add_library(msgbus::common ALIAS msgbus_common)
 
