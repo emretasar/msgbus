@@ -22,6 +22,7 @@ add_executable(msgbus_tests
     unit/common/test_message.cpp
     unit/common/test_names.cpp
     unit/net/test_asio_smoke.cpp
+    unit/protocol/test_buffer.cpp
     ${PROJECT_SOURCE_DIR}/learning/test_buffer.cpp
 )
 
