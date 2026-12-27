@@ -100,4 +100,95 @@ void BufferWriter::appendBigEndian(std::uint64_t value, int byteCount)
     }
 }
 
+BufferReader::BufferReader(std::span<const std::byte> data) : data_(data) {}
+
+std::uint8_t BufferReader::u8()
+{
+    return static_cast<std::uint8_t>(readBigEndian(1));
+}
+
+std::uint16_t BufferReader::u16()
+{
+    return static_cast<std::uint16_t>(readBigEndian(2));
+}
+
+std::uint32_t BufferReader::u32()
+{
+    return static_cast<std::uint32_t>(readBigEndian(4));
+}
+
+std::uint64_t BufferReader::u64()
+{
+    return readBigEndian(8);
+}
+
+std::string BufferReader::str()
+{
+    const std::uint16_t length = u16();
+
+    std::string text;
+    text.reserve(length);
+    for (std::byte byte : consume(length)) {
+        text.push_back(static_cast<char>(byte));
+    }
+    return text;
+}
+
+Bytes BufferReader::bytes()
+{
+    const std::uint32_t length = u32();
+
+    // consume() checks the length first, so a broken length prefix (e.g. 4 GiB)
+    // throws here instead of allocating a huge vector.
+    const std::span<const std::byte> data = consume(length);
+    return Bytes(data.begin(), data.end());
+}
+
+Headers BufferReader::headers()
+{
+    const std::uint16_t count = u16();
+
+    Headers entries;
+    for (std::uint16_t index = 0; index < count; ++index) {
+        std::string key = str();
+        std::string value = str();
+
+        if (entries.contains(key)) {
+            const std::string message = "header \"" + key + "\" appears more than once";
+            throw ProtocolError(ErrorCode::MalformedFrame, message);
+        }
+        entries.emplace(std::move(key), std::move(value));
+    }
+    return entries;
+}
+
+std::size_t BufferReader::remaining() const noexcept
+{
+    return data_.size() - position_;
+}
+
+std::uint64_t BufferReader::readBigEndian(std::size_t byteCount)
+{
+    // The first byte is the most significant one. Each step shifts the value
+    // so far one byte to the left and adds the next byte at the bottom.
+    std::uint64_t value = 0;
+    for (std::byte byte : consume(byteCount)) {
+        value = (value << 8) | std::to_integer<std::uint64_t>(byte);
+    }
+    return value;
+}
+
+std::span<const std::byte> BufferReader::consume(std::size_t count)
+{
+    if (count > remaining()) {
+        const std::string message = "need " + std::to_string(count) + " more bytes, but only " +
+                                    std::to_string(remaining()) + " are left";
+        throw ProtocolError(ErrorCode::MalformedFrame, message);
+    }
+
+    const std::span<const std::byte> result = data_.subspan(position_, count);
+    position_ += count;
+    return result;
+}
+
 } // namespace msgbus::protocol
