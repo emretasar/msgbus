@@ -23,6 +23,7 @@ add_executable(msgbus_tests
     unit/common/test_names.cpp
     unit/net/test_asio_smoke.cpp
     unit/protocol/test_buffer.cpp
+    unit/protocol/test_codec.cpp
     unit/protocol/test_frame.cpp
     unit/protocol/test_frame_reader.cpp
     unit/protocol/test_messages.cpp

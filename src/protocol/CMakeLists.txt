@@ -1,6 +1,7 @@
 # msgbus_protocol: Frame, BufferWriter/BufferReader, FrameReader, message structs and Codec. Pure code, no I/O.
 add_library(msgbus_protocol
     buffer.cpp
+    codec.cpp
     frame.cpp
     frame_reader.cpp
 )
