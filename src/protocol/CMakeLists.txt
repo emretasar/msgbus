@@ -2,6 +2,7 @@
 add_library(msgbus_protocol
     buffer.cpp
     frame.cpp
+    frame_reader.cpp
 )
 add_library(msgbus::protocol ALIAS msgbus_protocol)
 
