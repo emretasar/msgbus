@@ -25,6 +25,7 @@ add_executable(msgbus_tests
     unit/protocol/test_buffer.cpp
     unit/protocol/test_frame.cpp
     unit/protocol/test_frame_reader.cpp
+    unit/protocol/test_messages.cpp
     ${PROJECT_SOURCE_DIR}/learning/test_buffer.cpp
 )
 
