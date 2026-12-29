@@ -336,7 +336,7 @@ classDiagram
         -size_t outboxBytes
         -size_t outboxLimit
         -steady_timer heartbeat
-        +start(FrameHandler, CloseHandler) void
+        +start(shared_ptr~ConnectionHandler~) void
         +send(Frame) bool
         +close(error_code) void
         +remoteEndpoint() string
@@ -347,23 +347,29 @@ classDiagram
     class TcpServer {
         -io_context ref
         -tcp_acceptor acceptor
-        -SessionFactory factory
+        -NewConnectionHandler handler
         +listen(endpoint) void
         +stop() void
         -acceptLoop() awaitable
     }
-    class FrameHandler {
-        <<callback>>
-        void(Frame)
+    class ConnectionHandler {
+        <<interface>>
+        +onFrame(Frame) void
+        +onClosed(error_code) void
     }
-    Connection ..> FrameHandler
+    class NewConnectionHandler {
+        <<interface>>
+        +onNewConnection(ConnectionPtr) void
+    }
+    Connection --> ConnectionHandler : notifies
+    TcpServer --> NewConnectionHandler : notifies
     TcpServer ..> Connection : creates
 ```
 
 | Class | Responsibility |
 |---|---|
-| `Connection` | Owns one TCP socket. Read loop feeds `FrameReader`, hands frames to a handler. `send()` appends to a **bounded outbox** (returns `false` when full → caller applies slow-consumer policy); one write loop drains it with gathered writes. Heartbeat timer. Lives in `shared_ptr` (`enable_shared_from_this`) so async ops keep it alive. |
-| `TcpServer` | Accept loop; for each socket creates a `Connection` and asks a factory to wrap it (broker: in a `Session`). |
+| `Connection` | Owns one TCP socket. Read loop feeds `FrameReader` and hands each frame to its `ConnectionHandler` (an interface with `onFrame` and `onClosed`; the broker's `Session` and the client's `ClientImpl` implement it). `send()` appends to a **bounded outbox** (returns `false` when full → caller applies slow-consumer policy); one write loop drains it with gathered writes. Heartbeat timer. Lives in `shared_ptr` (`enable_shared_from_this`) so async ops keep it alive. |
+| `TcpServer` | Accept loop; for each socket creates a `Connection` and hands it to a `NewConnectionHandler` (an interface; the broker's implementation wraps it in a `Session`). |
 
 ### 6.3 Broker layer (`msgbus_broker`)
 
@@ -395,13 +401,13 @@ classDiagram
         +start() void
         +deliverMessage(MessagePtr, SubscriptionId) bool
         +deliverFromQueue(MessagePtr, DeliveryInfo) bool
-        -onFrame(Frame) void
+        +onFrame(Frame) void
         -handle(ConnectMsg) void
         -handle(SubscribeMsg) void
         -handle(PublishMsg) void
         -handle(ConsumeMsg) void
         -handle(AckMsg) void
-        -onClosed(error_code) void
+        +onClosed(error_code) void
     }
     class Broker {
         -strand strand
@@ -513,7 +519,7 @@ classDiagram
 | Class | Responsibility |
 |---|---|
 | `BrokerServer` | Composition root: owns `io_context`, thread pool, `TcpServer`, `Broker`, `SessionRegistry`. Handles SIGINT/SIGTERM → graceful shutdown (stop accepting, send DISCONNECT, drain outboxes with a deadline). |
-| `Session` | Protocol state machine for one client (`AwaitingConnect → Active → Closing`). Decodes frames, validates, translates them to `Broker` calls (posted to the broker strand), and turns broker deliveries into MESSAGE/DELIVER frames. Remembers its subscriptions/consumers so it can clean up on disconnect. |
+| `Session` | Protocol state machine for one client (`AwaitingConnect → Active → Closing`). Implements `ConnectionHandler`, so its `onFrame`/`onClosed` are called by its `Connection`. Decodes frames, validates, translates them to `Broker` calls (posted to the broker strand), and turns broker deliveries into MESSAGE/DELIVER frames. Remembers its subscriptions/consumers so it can clean up on disconnect. |
 | `Broker` | Facade over the routing core; every public method runs on the broker strand. Assigns message ids. |
 | `TopicRouter` / `TopicTrie` | Pattern storage and matching. The trie has one node per segment plus special children for `*` and `#`; `match()` walks literal, `*` and `#` branches. Cost ∝ topic depth, not number of subscriptions. |
 | `QueueManager` | Declares/finds queues; on session close removes its consumers (which triggers redelivery). |
@@ -598,7 +604,7 @@ classDiagram
         -HandlerTable handlers
         -CallbackDispatcher dispatcher
         -ClientState state
-        -onFrame(Frame) void
+        +onFrame(Frame) void
         -reconnectLoop() awaitable
         -resubscribeAll() void
     }

@@ -14,14 +14,18 @@ FetchContent_MakeAvailable(googletest)
 # One test executable for the whole project. Add new test files here:
 #   unit/<layer>/test_<thing>.cpp       tests of one class, no sockets
 #   integration/test_<scenario>.cpp     in-process broker + real clients
-#   support/                            helpers shared by tests (from T16 on)
+#   support/                            helpers shared by tests
 add_executable(msgbus_tests
+    integration/test_echo.cpp
+    support/raw_client.cpp
     unit/common/test_errors.cpp
     unit/common/test_ids.cpp
     unit/common/test_logging.cpp
     unit/common/test_message.cpp
     unit/common/test_names.cpp
     unit/net/test_asio_smoke.cpp
+    unit/net/test_connection.cpp
+    unit/net/test_tcp_server.cpp
     unit/protocol/test_buffer.cpp
     unit/protocol/test_codec.cpp
     unit/protocol/test_frame.cpp

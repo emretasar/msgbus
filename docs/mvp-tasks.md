@@ -88,6 +88,7 @@ flowchart LR
 - **Errors:** decode and validation failures throw `msgbus::ProtocolError` (from T06). Async and network code uses `std::error_code`. Don't mix the two inside one function.
 - **Threading rule (ADR-0004):** never touch another strand's state directly. Use `asio::post`. Each class's header must say which strand or thread its methods must be called from.
 - **Logging:** use `spdlog` through the logging helper. Log per-frame detail at `trace`, connect and disconnect at `info`.
+- **Playground:** `apps/playground/main.cpp` (`msgbus_playground`) uses the classes built so far the way the real program will, and logs each step. When a task adds something a caller would use, add a short `showX()` step there. It's for reading and running, not for testing: the tests stay the proof.
 
 ### Definition of Done (all tasks)
 - [ ] Builds with `cmake --build --preset mingw-debug` and adds **no new warnings**.
@@ -261,9 +262,10 @@ Pattern extras: `orders.*` ✔, `orders.#` ✔, `#` ✔, `orders.#.x` ✘ (`#` n
 
 #### T13 · Connection: read side and close ★★★ · 4 h · deps: T02, T10
 **Description.** `include/msgbus/net/connection.hpp` + `src/net/connection.cpp`: `class Connection : public std::enable_shared_from_this<Connection>`. It's built from a connected `tcp::socket`, with its own strand (`asio::make_strand`) and a `maxFrameSize`.
-- `void start(FrameHandler onFrame, CloseHandler onClose)` sets `TCP_NODELAY` and `co_spawn`s `readLoop()` on the strand.
-- `readLoop` reads up to 64 KiB at a time, feeds a `FrameReader`, and calls `onFrame(Frame&&)` for each complete frame, on the strand. On EOF, a socket error, or a `ProtocolError`, it calls `close(ec)`. MVP: framing errors close the connection without sending ERROR first (that's in the backlog).
-- `void close(std::error_code reason)`: idempotent; cancels and closes the socket; calls `onClose(reason)` **exactly once**; then drops both handlers to break `shared_ptr` cycles.
+- `class ConnectionHandler` (interface, same header): `virtual void onFrame(Frame&&) = 0; virtual void onClosed(std::error_code) = 0;`. The broker's `Session` (T19) and the client's `ClientImpl` (T27) implement it. (First built with two `std::function` callbacks; changed to an interface after review, because "Go to Implementations" finds an interface's users and it can't find a lambda's.)
+- `void start(std::shared_ptr<ConnectionHandler> handler)` sets `TCP_NODELAY` and `co_spawn`s `readLoop()` on the strand.
+- `readLoop` reads up to 64 KiB at a time, feeds a `FrameReader`, and calls `handler->onFrame(Frame&&)` for each complete frame, on the strand. On EOF, a socket error, or a `ProtocolError`, it calls `close(ec)`. MVP: framing errors close the connection without sending ERROR first (that's in the backlog).
+- `void close(std::error_code reason)`: idempotent; cancels and closes the socket; calls `handler->onClosed(reason)` **exactly once**; drops its `shared_ptr` to the handler first, to break the Connection ↔ Session `shared_ptr` cycle.
 - `executor()` returns the strand, so the owner (Session) can run on the same strand. `remoteEndpoint()` returns a string for logs.
 - Threading rule, written in the header: all methods except `executor()` must be called on the connection's strand.
 
@@ -271,9 +273,9 @@ Pattern extras: `orders.*` ✔, `orders.#` ✔, `#` ✔, `orders.#.x` ✘ (`#` n
 **Test cases** (loopback socket pair, from a small `tests/support/socket_pair.hpp` helper):
 - The peer writes 3 frames in one `write` → `onFrame` is called 3 times, in order.
 - The peer writes one frame byte by byte → `onFrame` is called once.
-- The peer closes → `onClose` is called once with `asio::error::eof`.
-- The peer sends bad magic → `onClose` is called with `MalformedFrame`.
-- `close()` called twice → `onClose` is called once.
+- The peer closes → `onClosed` is called once with `asio::error::eof`.
+- The peer sends bad magic → `onClosed` is called with `MalformedFrame`.
+- `close()` called twice → `onClosed` is called once.
 - After close and dropping all references → the `weak_ptr<Connection>` has expired.
 
 #### T14 · Connection: write side, bounded outbox ★★★ · 4 h · deps: T13
@@ -291,14 +293,14 @@ Pattern extras: `orders.*` ✔, `orders.#` ✔, `#` ✔, `orders.#.x` ✘ (`#` n
 - `send()` after `close()` → returns `false` and doesn't crash.
 
 #### T15 · TcpServer (accept loop) ★★ · 3 h · deps: T13
-**Description.** `include/msgbus/net/tcp_server.hpp` + `src/net/tcp_server.cpp`: `TcpServer(asio::io_context&, ConnectionFactory)`, where `ConnectionFactory = std::function<void(std::shared_ptr<Connection>)>`. `void listen(const tcp::endpoint&)` opens, sets `reuse_address`, binds, listens, and `co_spawn`s `acceptLoop()`. `uint16_t localPort() const` returns the real port (tests use port 0). `void stop()` closes the acceptor; the loop exits quietly on `operation_aborted`. A failed `accept` (other than abort) is logged and the loop continues.
+**Description.** `include/msgbus/net/tcp_server.hpp` + `src/net/tcp_server.cpp`: `TcpServer(asio::io_context&, NewConnectionHandler&)`, where `NewConnectionHandler` is an interface with `virtual void onNewConnection(std::shared_ptr<Connection>) = 0`. (First written with a `std::function` factory; changed to an interface so "Go to Implementations" finds every implementer.) `void listen(const tcp::endpoint&)` opens, sets `reuse_address`, binds, listens, and `co_spawn`s `acceptLoop()`. `uint16_t localPort() const` returns the real port (tests use port 0). `void stop()` closes the acceptor; the loop exits quietly on `operation_aborted`. A failed `accept` (other than abort) is logged and the loop continues.
 
 **Pass conditions:** tests can start a server on `127.0.0.1:0` and connect to `localPort()`. Use 127.0.0.1, not 0.0.0.0, in tests so Windows Firewall doesn't prompt.
-**Test cases:** 10 clients connect → the factory is called 10 times with distinct connections; `stop()` → later connect attempts fail with `connection_refused`; `stop()` twice doesn't crash; `listen` on a port already in use → throws `std::system_error`.
+**Test cases:** 10 clients connect → `onNewConnection` is called 10 times with distinct connections; `stop()` → later connect attempts fail with `connection_refused`; `stop()` twice doesn't crash; `listen` on a port already in use → throws `std::system_error`.
 
 #### T16 · Raw test client and echo integration test ★★ · 3 h · deps: T12, T14, T15
 **Description.** Two pieces:
-1. `tests/support/raw_client.hpp/.cpp`: a simple test helper that integration tests will reuse. `RawClient::connect(port)`, `send(const ProtocolMessage&, corrId = 0)`, `sendRaw(std::span<const std::byte>)`, `std::optional<ProtocolMessage> receive(std::chrono::milliseconds timeout)` (with access to the last frame's header for the correlation id), and `bool waitClosed(timeout)`. Implement it with its own `io_context` and `run_for(timeout)` so tests never hang.
+1. `tests/support/raw_client.hpp/.cpp`: a simple test helper that integration tests will reuse. `RawClient::connect(port)`, `send(const ProtocolMessage&, corrId = 0)`, `sendRaw(std::span<const std::byte>)`, `std::optional<ProtocolMessage> receive(std::chrono::milliseconds timeout)`, `lastHeader()` (the last received frame's header, for the correlation id), `bool waitClosed(timeout)`, and `close()`. Implement it with its own `io_context` and `run_for(timeout)` so tests never hang.
 2. `tests/integration/test_echo.cpp`: a test-only echo server (TcpServer + Connections that `send` every received frame back).
 
 **Pass conditions:** the echo tests pass reliably; run the suite 20 times in a row with `ctest --repeat until-fail:20`.
@@ -330,9 +332,9 @@ The broker does not validate names; the Session does that before calling.
 **Test cases:** fan-out to 3 sinks → each gets the **same** `MessagePtr` (pointer-equal) and correct subscription ids; a publisher subscribed to its own topic receives its own message (there's no "no-local" option); publish with no subscribers → returns an id, 0 deliveries; message ids are strictly increasing; an expired sink is skipped and its subscription removed; `unsubscribe` by a different session → `false`, still subscribed; `onSessionClosed` → no further deliveries to that session; stats counters are correct after a scripted sequence.
 
 #### T19 · Session: lifecycle and CONNECT ★★★ · 4 h · deps: T12, T14, T18
-**Description.** `include/msgbus/broker/session.hpp` + `src/broker/session.cpp`: `class Session : public SessionSink, public std::enable_shared_from_this<Session>`. It owns a `shared_ptr<Connection>` and runs on the connection's strand. It holds a reference to the `Broker` plus the broker strand.
+**Description.** `include/msgbus/broker/session.hpp` + `src/broker/session.cpp`: `class Session : public SessionSink, public net::ConnectionHandler, public std::enable_shared_from_this<Session>`. It owns a `shared_ptr<Connection>` and runs on the connection's strand. It holds a reference to the `Broker` plus the broker strand.
 - States: `AwaitingConnect → Active → Closed` (design.md §7.3).
-- `start()` wires the Connection handlers. Each frame is decoded with the Codec. A decode error sends `ERROR(code)` then `closeAfterFlush`.
+- `start()` calls `connection->start(shared_from_this())`, so the Connection calls the Session's `onFrame`/`onClosed`. Each frame is decoded with the Codec. A decode error sends `ERROR(code)` then `closeAfterFlush`.
 - `CONNECT` in `AwaitingConnect`: stores the client name and replies `CONNACK{sessionId, heartbeatS = 0 (disabled in MVP), maxFrameSize}` with the request's correlation id.
 - Any other frame in `AwaitingConnect` → `ERROR(NotConnected)` + close. A second `CONNECT` → `ERROR(AlreadyConnected)` + close.
 - `DISCONNECT` from the client → close normally.
@@ -356,7 +358,7 @@ The broker does not validate names; the Session does that before calling.
 #### T21 · SessionRegistry and BrokerServer ★★ · 3 h · deps: T15, T20
 **Description.**
 - `SessionRegistry`: `add(shared_ptr<Session>)`, `remove(SessionId)`, `closeAll()`, `size()`. It's mutex-protected because it's touched from the accept path and from session close; it's not on the hot path.
-- `BrokerServer(BrokerConfig)` is the composition root (design.md §6.3). It owns the `io_context`, `N` `std::jthread`s (default 1), the broker strand, the `Broker`, the `TcpServer` and the `SessionRegistry`. The factory allocates a `SessionId`, creates a `Session`, registers it, and starts it. Sessions remove themselves from the registry on close. Methods: `start()` (non-blocking: listens and starts threads), `uint16_t port() const`, `shutdown()` (stop accepting → `closeAll()` sends `DISCONNECT(Ok)` via `closeAfterFlush` → wait up to 1 s → stop the io_context → join threads; idempotent, also called by the destructor).
+- `BrokerServer(BrokerConfig)` is the composition root (design.md §6.3). It owns the `io_context`, `N` `std::jthread`s (default 1), the broker strand, the `Broker`, the `TcpServer` and the `SessionRegistry`. It implements `NewConnectionHandler`: `onNewConnection` allocates a `SessionId`, creates a `Session`, registers it, and starts it. Sessions remove themselves from the registry on close. Methods: `start()` (non-blocking: listens and starts threads), `uint16_t port() const`, `shutdown()` (stop accepting → `closeAll()` sends `DISCONNECT(Ok)` via `closeAfterFlush` → wait up to 1 s → stop the io_context → join threads; idempotent, also called by the destructor).
 - `BrokerConfig`: `listen` endpoint, `threads`, `maxFrameSize`, `outboxMaxBytes`.
 
 **Pass conditions:** an integration test can create `BrokerServer{127.0.0.1:0}`, `start()`, use `port()`, and the destructor shuts down cleanly.
@@ -396,8 +398,8 @@ The broker does not validate names; the Session does that before calling.
 #### T27 · Client: connect and close ★★★ · 5 h · deps: T12, T14, T24, T25
 **Description.** `include/msgbus/client/client.hpp` (public, pimpl) + `src/client/client.cpp`, plus `include/msgbus/client/client_impl.hpp` + `src/client/client_impl.cpp`. `ClientOptions` (design.md §6.4, MVP subset: `host`, `port`, `clientName`, `callbackThreads`, plus a new `connectTimeout = 5 s`). `ClientImpl` owns an `io_context` and an executor work guard on one `std::jthread`, and a `Connection`.
 - `std::future<void> connect()`: resolve, connect, start the Connection, send `CONNECT` with a correlation id from `PendingRequests`. The future succeeds on `CONNACK`; it fails with `ConnectFailed` on refusal, `Timeout` after `connectTimeout`, or an error code when `ERROR` arrives.
-- `onFrame` (io thread): decode; for replies with a correlation id, call `pending.complete(...)`.
-- On connection close: `pending.failAll(ConnectionClosed)`, and set state to `Closed`.
+- `ClientImpl` implements `net::ConnectionHandler`. `onFrame` (io thread): decode; for replies with a correlation id, call `pending.complete(...)`.
+- `onClosed`: `pending.failAll(ConnectionClosed)`, and set state to `Closed`.
 - `void close()`: send `DISCONNECT(Ok)` with `closeAfterFlush`, wait up to 1 s, stop the io_context, join, stop the dispatcher. Idempotent; the destructor calls it. Must not deadlock when called from inside a callback (dispatcher thread): detect this and don't join yourself.
 
 **Pass conditions:** integration tests against a real `BrokerServer`.

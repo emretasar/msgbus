@@ -8,6 +8,10 @@
 
 namespace msgbus::tools::log {
 
+namespace {
+constexpr const char* kDroppedLoggerName = "msgbus_after_shutdown";
+} // namespace
+
 void init(const Options& options)
 {
     auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
@@ -32,6 +36,12 @@ void init(const Options& options)
 void shutdown()
 {
     spdlog::shutdown();
+
+    // spdlog::shutdown() also removes the default logger, and after that a plain
+    // spdlog::info(...) would crash. Code can still log after shutdown(), e.g. a
+    // destructor that runs at the end of main(), so install a logger with no
+    // sinks: such late messages are simply dropped.
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>(kDroppedLoggerName));
 }
 
 } // namespace msgbus::tools::log
