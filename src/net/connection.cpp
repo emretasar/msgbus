@@ -37,10 +37,9 @@ Connection::Connection(asio::ip::tcp::socket socket, std::uint32_t maxFrameSize,
       outboxLimit_(outboxLimit), wakeWriter_(strand_, asio::steady_timer::time_point::max())
 {}
 
-void Connection::start(FrameHandler onFrame, CloseHandler onClose)
+void Connection::start(std::shared_ptr<ConnectionHandler> handler)
 {
-    onFrame_ = std::move(onFrame);
-    onClose_ = std::move(onClose);
+    handler_ = std::move(handler);
 
     // Send small frames right away instead of waiting to batch them (Nagle's
     // algorithm). A broker cares more about latency than about packet count.
@@ -103,15 +102,14 @@ void Connection::close(std::error_code reason)
     // may be using its memory. It is freed together with the Connection.
     wakeWriter_.cancel();
 
-    // Drop the handlers. They often hold a shared_ptr to the owner (the Session),
-    // and the owner holds a shared_ptr to us; dropping them breaks that cycle.
-    // The CloseHandler is moved into a local first, so it can still be called.
-    CloseHandler onClose = std::move(onClose_);
-    onClose_ = nullptr;
-    onFrame_ = nullptr;
+    // Drop our pointer to the handler. The handler is usually the owner (the
+    // Session), and the owner holds a shared_ptr to us; dropping it breaks that
+    // cycle. It is moved into a local first, so it stays alive for this call.
+    const std::shared_ptr<ConnectionHandler> handler = std::move(handler_);
+    handler_ = nullptr;
 
-    if (onClose) {
-        onClose(reason);
+    if (handler) {
+        handler->onClosed(reason);
     }
 }
 
@@ -132,10 +130,10 @@ asio::awaitable<void> Connection::readLoop()
     // shared_ptr to it is gone.
     const std::shared_ptr<Connection> self = shared_from_this();
 
-    // A copy of the handler, used for this whole loop. If the handler calls
-    // close(), close() clears onFrame_; calling through this copy means we never
-    // destroy the std::function that is running at that moment.
-    const FrameHandler onFrame = onFrame_;
+    // Our own pointer to the handler, used for this whole loop. If the handler
+    // calls close() from inside onFrame(), close() clears handler_; this copy
+    // keeps the handler alive until its onFrame() has returned.
+    const std::shared_ptr<ConnectionHandler> handler = handler_;
 
     std::vector<std::byte> chunk(kReadChunkSize);
 
@@ -155,7 +153,7 @@ asio::awaitable<void> Connection::readLoop()
 
         try {
             while (std::optional<protocol::Frame> frame = frameReader_.next()) {
-                onFrame(std::move(*frame));
+                handler->onFrame(std::move(*frame));
                 if (closed_ || flushing_) {
                     co_return; // the handler is closing the connection; drop the rest
                 }

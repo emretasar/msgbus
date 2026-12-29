@@ -3,6 +3,7 @@
 #include "msgbus/net/connection.hpp"
 #include "msgbus/protocol/frame.hpp"
 #include "msgbus/protocol/frame_reader.hpp"
+#include "recording_handler.hpp"
 #include "run_until.hpp"
 #include "socket_pair.hpp"
 
@@ -22,11 +23,13 @@ namespace {
 using msgbus::Bytes;
 using msgbus::ErrorCode;
 using msgbus::net::Connection;
+using msgbus::net::ConnectionHandler;
 using msgbus::protocol::Frame;
 using msgbus::protocol::FrameReader;
 using msgbus::protocol::kHeaderSize;
 using msgbus::protocol::MessageType;
 using msgbus::testing::makeSocketPair;
+using msgbus::testing::RecordingHandler;
 using msgbus::testing::runUntil;
 
 Frame makeFrame(std::uint32_t correlationId, const std::string& payloadText)
@@ -52,33 +55,20 @@ Bytes toWire(const std::vector<Frame>& frames)
     return wire;
 }
 
-// Records what the Connection reports, so the tests can check it.
-struct Recorder
+// Does nothing; for tests that only care about the write side or about lifetime.
+class IgnoreEverything : public ConnectionHandler
 {
-    std::vector<Frame> frames;
-    int closeCount = 0;
-    std::optional<std::error_code> closeReason;
-    bool handlersRanOnStrand = true;
+public:
+    void onFrame(Frame&&) override {}
+    void onClosed(std::error_code) override {}
 };
 
-// Starts `connection` with handlers that write into `recorder`.
-void startRecording(const std::shared_ptr<Connection>& connection, Recorder& recorder)
+// Starts `connection` with `handler`, and lets the handler check the strand.
+void startRecording(const std::shared_ptr<Connection>& connection,
+                    const std::shared_ptr<RecordingHandler>& handler)
 {
-    // The handlers capture a weak_ptr: holding a shared_ptr here would keep the
-    // Connection alive and spoil the lifetime test.
-    std::weak_ptr<Connection> weak = connection;
-
-    connection->start(
-        [&recorder, weak](Frame&& frame) {
-            if (auto self = weak.lock()) {
-                recorder.handlersRanOnStrand &= self->executor().running_in_this_thread();
-            }
-            recorder.frames.push_back(std::move(frame));
-        },
-        [&recorder](std::error_code reason) {
-            ++recorder.closeCount;
-            recorder.closeReason = reason;
-        });
+    handler->connection = connection;
+    connection->start(handler);
 }
 
 class ConnectionTest : public ::testing::Test
@@ -86,26 +76,26 @@ class ConnectionTest : public ::testing::Test
 protected:
     asio::io_context io;
     msgbus::testing::SocketPair sockets = makeSocketPair(io);
-    Recorder recorder;
+    std::shared_ptr<RecordingHandler> handler = std::make_shared<RecordingHandler>();
 };
 
 TEST_F(ConnectionTest, ThreeFramesInOneWrite)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     const std::vector<Frame> sent = {makeFrame(1, "one"), makeFrame(2, "two"), makeFrame(3, "")};
     asio::write(sockets.peer, asio::buffer(toWire(sent)));
 
-    ASSERT_TRUE(runUntil(io, [&] { return recorder.frames.size() == 3; }));
-    EXPECT_EQ(recorder.frames, sent);
-    EXPECT_TRUE(recorder.handlersRanOnStrand);
+    ASSERT_TRUE(runUntil(io, [&] { return handler->frames.size() == 3; }));
+    EXPECT_EQ(handler->frames, sent);
+    EXPECT_TRUE(handler->alwaysCalledOnStrand);
 }
 
 TEST_F(ConnectionTest, OneFrameByteByByte)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     const Frame sent = makeFrame(7, "hello");
     const Bytes wire = toWire({sent});
@@ -114,83 +104,86 @@ TEST_F(ConnectionTest, OneFrameByteByByte)
         asio::write(sockets.peer, asio::buffer(&wire[index], 1));
         io.run_for(std::chrono::milliseconds(2)); // let the connection read this byte
         if (index + 1 < wire.size()) {
-            ASSERT_TRUE(recorder.frames.empty())
+            ASSERT_TRUE(handler->frames.empty())
                 << "frame delivered after " << index + 1 << " of " << wire.size() << " bytes";
         }
     }
 
-    ASSERT_TRUE(runUntil(io, [&] { return recorder.frames.size() == 1; }));
-    EXPECT_EQ(recorder.frames.front(), sent);
+    ASSERT_TRUE(runUntil(io, [&] { return handler->frames.size() == 1; }));
+    EXPECT_EQ(handler->frames.front(), sent);
 }
 
 TEST_F(ConnectionTest, PeerClosesGivesEof)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     sockets.peer.shutdown(asio::ip::tcp::socket::shutdown_send);
     sockets.peer.close();
 
-    ASSERT_TRUE(runUntil(io, [&] { return recorder.closeCount > 0; }));
-    EXPECT_EQ(recorder.closeCount, 1);
-    EXPECT_EQ(recorder.closeReason, asio::error::eof);
+    ASSERT_TRUE(runUntil(io, [&] { return handler->closeCount > 0; }));
+    EXPECT_EQ(handler->closeCount, 1);
+    EXPECT_EQ(handler->closeReason, asio::error::eof);
 }
 
 TEST_F(ConnectionTest, BadMagicClosesWithMalformedFrame)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     // What a web browser would send if pointed at the broker's port.
     const std::string http = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     asio::write(sockets.peer, asio::buffer(http));
 
-    ASSERT_TRUE(runUntil(io, [&] { return recorder.closeCount > 0; }));
-    EXPECT_EQ(recorder.closeCount, 1);
-    EXPECT_EQ(recorder.closeReason, ErrorCode::MalformedFrame);
-    EXPECT_TRUE(recorder.frames.empty());
+    ASSERT_TRUE(runUntil(io, [&] { return handler->closeCount > 0; }));
+    EXPECT_EQ(handler->closeCount, 1);
+    EXPECT_EQ(handler->closeReason, ErrorCode::MalformedFrame);
+    EXPECT_TRUE(handler->frames.empty());
 }
 
 TEST_F(ConnectionTest, CloseTwiceCallsHandlerOnce)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     asio::post(connection->executor(), [connection] {
         connection->close(ErrorCode::Ok);
         connection->close(ErrorCode::InternalError); // ignored: already closed
     });
 
-    ASSERT_TRUE(runUntil(io, [&] { return recorder.closeCount > 0; }));
+    ASSERT_TRUE(runUntil(io, [&] { return handler->closeCount > 0; }));
     io.run_for(std::chrono::milliseconds(20)); // give a wrong second call time to show up
-    EXPECT_EQ(recorder.closeCount, 1);
-    EXPECT_EQ(recorder.closeReason, ErrorCode::Ok);
+    EXPECT_EQ(handler->closeCount, 1);
+    EXPECT_EQ(handler->closeReason, ErrorCode::Ok);
 }
 
 TEST_F(ConnectionTest, HandlerCanCloseTheConnection)
 {
     // A Session closes the connection from inside onFrame, e.g. on PUBLISH before
     // CONNECT. The frames after it in the same chunk must not be delivered.
-    auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    std::weak_ptr<Connection> weak = connection;
-    int framesSeen = 0;
-    int closeCount = 0;
-
-    connection->start(
-        [&framesSeen, weak](Frame&&) {
-            ++framesSeen;
-            if (auto self = weak.lock()) {
+    class CloseOnFirstFrame : public RecordingHandler
+    {
+    public:
+        void onFrame(Frame&& frame) override
+        {
+            RecordingHandler::onFrame(std::move(frame));
+            if (std::shared_ptr<Connection> self = connection.lock()) {
                 self->close(ErrorCode::NotConnected);
             }
-        },
-        [&closeCount](std::error_code) { ++closeCount; });
+        }
+    };
+
+    auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
+    auto closer = std::make_shared<CloseOnFirstFrame>();
+    startRecording(connection, closer);
 
     asio::write(sockets.peer, asio::buffer(toWire({makeFrame(1, "a"), makeFrame(2, "b")})));
 
-    ASSERT_TRUE(runUntil(io, [&] { return closeCount > 0; }));
+    ASSERT_TRUE(runUntil(io, [&] { return closer->closeCount > 0; }));
     io.run_for(std::chrono::milliseconds(20));
-    EXPECT_EQ(framesSeen, 1);
-    EXPECT_EQ(closeCount, 1);
+    EXPECT_EQ(closer->frames.size(), 1U);
+    EXPECT_EQ(closer->closeCount, 1);
+    EXPECT_EQ(closer->closeReason, ErrorCode::NotConnected);
 }
 
 TEST_F(ConnectionTest, DestroyedAfterPeerDisconnects)
@@ -200,10 +193,17 @@ TEST_F(ConnectionTest, DestroyedAfterPeerDisconnects)
         auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
         weak = connection;
 
-        // Like a real Session: the handlers hold a shared_ptr to the Connection,
+        // Like a real Session: the handler holds a shared_ptr to the Connection,
         // which is a cycle (Connection -> handler -> Connection). close() must break it.
-        connection->start([connection](Frame&&) {}, [connection](std::error_code) {});
-    } // our own pointer is gone; the handlers and the read loop still hold it
+        class HoldsItsConnection : public IgnoreEverything
+        {
+        public:
+            std::shared_ptr<Connection> connection;
+        };
+        auto holder = std::make_shared<HoldsItsConnection>();
+        holder->connection = connection;
+        connection->start(holder);
+    } // our own pointers are gone; the cycle and the read loop still hold them
 
     ASSERT_FALSE(weak.expired());
 
@@ -257,7 +257,7 @@ asio::awaitable<void> readIntoInbox(asio::ip::tcp::socket& peer, PeerInbox& inbo
 TEST_F(ConnectionTest, ThousandFramesArriveCompleteAndInOrder)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     PeerInbox inbox;
     asio::co_spawn(io, readIntoInbox(sockets.peer, inbox), asio::detached);
@@ -302,7 +302,7 @@ TEST_F(ConnectionTest, SendRefusesFramesWhenOutboxIsFull)
     constexpr std::size_t kLimit = 10 * 1024;
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted),
                                                    msgbus::protocol::kDefaultMaxFrameSize, kLimit);
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     Frame frame = makeFrame(1, std::string(1024, 'x'));
 
@@ -314,13 +314,13 @@ TEST_F(ConnectionTest, SendRefusesFramesWhenOutboxIsFull)
 
     EXPECT_TRUE(refused) << "send() never returned false";
     EXPECT_LE(runOnStrand(io, connection, [&] { return connection->outboxBytes(); }), kLimit);
-    EXPECT_EQ(recorder.closeCount, 0); // a full outbox alone doesn't close the connection
+    EXPECT_EQ(handler->closeCount, 0); // a full outbox alone doesn't close the connection
 }
 
 TEST_F(ConnectionTest, CloseAfterFlushDeliversQueuedFramesThenEof)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     PeerInbox inbox;
     asio::co_spawn(io, readIntoInbox(sockets.peer, inbox), asio::detached);
@@ -337,25 +337,25 @@ TEST_F(ConnectionTest, CloseAfterFlushDeliversQueuedFramesThenEof)
     ASSERT_TRUE(runUntil(io, [&] { return inbox.sawEof; }));
     ASSERT_EQ(inbox.frames.size(), 1U);
     EXPECT_EQ(inbox.frames.front(), error);
-    EXPECT_EQ(recorder.closeCount, 1);
-    EXPECT_EQ(recorder.closeReason, ErrorCode::InvalidName);
+    EXPECT_EQ(handler->closeCount, 1);
+    EXPECT_EQ(handler->closeReason, ErrorCode::InvalidName);
 }
 
 TEST_F(ConnectionTest, CloseAfterFlushWithEmptyOutboxClosesAtOnce)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     asio::post(connection->executor(), [&] { connection->closeAfterFlush(ErrorCode::Ok); });
 
-    ASSERT_TRUE(runUntil(io, [&] { return recorder.closeCount > 0; }));
-    EXPECT_EQ(recorder.closeReason, ErrorCode::Ok);
+    ASSERT_TRUE(runUntil(io, [&] { return handler->closeCount > 0; }));
+    EXPECT_EQ(handler->closeReason, ErrorCode::Ok);
 }
 
 TEST_F(ConnectionTest, SendAfterCloseReturnsFalse)
 {
     auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
-    startRecording(connection, recorder);
+    startRecording(connection, handler);
 
     const bool accepted = runOnStrand(io, connection, [&] {
         connection->close(ErrorCode::Ok);
@@ -373,7 +373,7 @@ TEST_F(ConnectionTest, DestroyedAfterCloseWhileFramesAreQueued)
     {
         auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
         weak = connection;
-        connection->start([](Frame&&) {}, [](std::error_code) {});
+        connection->start(std::make_shared<IgnoreEverything>());
 
         asio::post(connection->executor(), [connection] {
             for (int index = 0; index < 100; ++index) {

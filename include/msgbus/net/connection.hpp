@@ -7,36 +7,46 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <functional>
 #include <memory>
 #include <string>
 #include <system_error>
 
 namespace msgbus::net {
 
-// Called once for every complete frame that arrives.
-using FrameHandler = std::function<void(protocol::Frame&& frame)>;
+// Implemented by whoever owns a Connection and wants to hear from it: the
+// broker's Session (T19), the client library (T27), and test helpers.
+// The Connection calls these methods on its strand.
+class ConnectionHandler
+{
+public:
+    virtual ~ConnectionHandler() = default;
 
-// Called exactly once when the connection closes, with the reason:
-//   asio::error::eof                 the peer closed the connection normally
-//   an ErrorCode (MalformedFrame...)  the peer sent bytes that broke the protocol
-//   any other error code             a socket error, or the reason passed to close()
-using CloseHandler = std::function<void(std::error_code reason)>;
+    // Called once for every complete frame that arrives. The frame is passed as
+    // an rvalue, so the handler may move its payload instead of copying it.
+    virtual void onFrame(protocol::Frame&& frame) = 0;
+
+    // Called exactly once when the connection closes, with the reason:
+    //   asio::error::eof                  the peer closed the connection normally
+    //   an ErrorCode (MalformedFrame...)  the peer sent bytes that broke the protocol
+    //   any other error code              a socket error, or the reason passed to close()
+    virtual void onClosed(std::error_code reason) = 0;
+};
 
 // One TCP connection.
 //   Reading: bytes from the socket are cut into frames by a FrameReader, and each
-//            frame is handed to the FrameHandler.
+//            frame is handed to the ConnectionHandler's onFrame().
 //   Writing: send() puts a frame into the outbox, a queue with a size limit. One
 //            write loop takes frames out of the outbox and writes them to the socket.
 //
 // Lifetime: always create it with std::make_shared. While the read and write loops
 // run they hold a shared_ptr to the Connection itself, so the object stays alive as
-// long as the socket is open, even if nobody else holds a pointer to it. After
-// close() both loops end and the handlers are dropped, so the last pointer can go away.
+// long as the socket is open, even if nobody else holds a pointer to it. The
+// Connection holds a shared_ptr to its handler too. After close() both loops end
+// and the handler pointer is dropped, so the last pointers can go away.
 //
 // Threading: every Connection has its own strand. All methods except executor()
 // must be called on that strand, e.g. with asio::post(connection->executor(), ...).
-// The handlers are always called on the strand too.
+// The handler's methods are always called on the strand too.
 class Connection : public std::enable_shared_from_this<Connection>
 {
 public:
@@ -54,7 +64,8 @@ public:
     Connection& operator=(const Connection&) = delete;
 
     // Starts the read and write loops. Call it once, right after make_shared.
-    void start(FrameHandler onFrame, CloseHandler onClose);
+    // From now on the handler receives every frame, and finally the close reason.
+    void start(std::shared_ptr<ConnectionHandler> handler);
 
     // Queues a frame for sending and returns true. Returns false, and queues
     // nothing, if the outbox would grow over outboxLimit (the peer reads too
@@ -62,9 +73,9 @@ public:
     // to do then; the broker's Session disconnects the client.
     bool send(protocol::Frame frame);
 
-    // Closes the socket right away and calls the CloseHandler with `reason`.
+    // Closes the socket right away and calls the handler's onClosed(reason).
     // Frames still in the outbox are dropped. Calling close() again does nothing,
-    // so the CloseHandler runs exactly once.
+    // so onClosed() runs exactly once.
     void close(std::error_code reason);
 
     // Like close(), but first sends every frame already in the outbox. From this
@@ -90,8 +101,7 @@ private:
     protocol::FrameReader frameReader_;
     std::string remoteEndpoint_;
 
-    FrameHandler onFrame_;
-    CloseHandler onClose_;
+    std::shared_ptr<ConnectionHandler> handler_;
     bool closed_ = false;
 
     // Write side. Each outbox entry is one complete frame: header + payload.

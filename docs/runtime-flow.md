@@ -8,9 +8,10 @@ The diagrams are activity diagrams drawn as Mermaid flowcharts. Boxes are steps,
 diamonds are decisions, rounded boxes are start and end points, and each grey area
 ("swimlane") is one strand.
 
-**Status.** `Connection` (sections 2–6) is implemented (T13, T14). The callers in
-sections 7–8 are planned: `TcpServer` (T15), `Broker` (T18), `Session` (T19–T20)
-and the client library (T27–T28). Update this file when those tasks land.
+**Status.** `Connection` (sections 2–6, T13–T14) and `TcpServer` (section 7, T15)
+are implemented. The other callers in sections 7–8 are planned: `Broker` (T18),
+`Session` (T19–T20) and the client library (T27–T28). Update this file when those
+tasks land.
 
 ---
 
@@ -33,7 +34,7 @@ and the client library (T27–T28). Update this file when those tasks land.
 
 ```mermaid
 flowchart TD
-    A(["Owner creates the Connection<br/>std::make_shared&lt;Connection&gt;(socket)"]) --> B["Owner calls start(onFrame, onClose)"]
+    A(["Owner creates the Connection<br/>std::make_shared&lt;Connection&gt;(socket)"]) --> B["Owner calls start(handler)<br/>handler: a ConnectionHandler, e.g. the Session"]
     B --> C["co_spawn readLoop() on the strand"]
     B --> D["co_spawn writeLoop() on the strand"]
     C --> E["Both loops hold self = shared_from_this()<br/>so the Connection stays alive while they run"]
@@ -42,8 +43,8 @@ flowchart TD
     F -->|"peer closes, socket error,<br/>protocol error, or close()"| G["close(reason)"]
     F -->|"closeAfterFlush(reason)"| H["write loop sends the rest of the outbox"] --> G
     G --> I["socket closed, write loop woken up"]
-    I --> J["onClose(reason) called exactly once"]
-    J --> K["both handlers dropped<br/>(breaks the Session ⇄ Connection cycle)"]
+    I --> J["Connection drops its handler pointer<br/>(breaks the Session ⇄ Connection cycle)"]
+    J --> K["handler.onClosed(reason) called exactly once"]
     K --> L["both loops see the closed socket and end,<br/>releasing their self pointers"]
     L --> M(["last shared_ptr gone: Connection destroyed"])
 ```
@@ -61,7 +62,7 @@ flowchart TD
     ER -->|yes| C1["close(error)"] --> E
     ER -->|no| FEED["frameReader.feed(chunk)"]
     FEED --> N{"frameReader.next()"}
-    N -->|"a complete frame"| CALL["onFrame(frame)<br/>(the Session handles it)"]
+    N -->|"a complete frame"| CALL["handler.onFrame(frame)<br/>(the Session handles it)"]
     CALL --> CL{"closed or flushing now?<br/>(the handler may have closed it)"}
     CL -->|yes| E
     CL -->|no| N
@@ -118,8 +119,8 @@ flowchart TD
         C0 -->|no| C1["closed = true"]
         C1 --> C2["shut down and close the socket<br/>(a pending read wakes up with 'aborted')"]
         C2 --> C3["cancel wakeWriter timer<br/>(a sleeping write loop wakes up and ends)"]
-        C3 --> C4["move onClose out, drop both handlers"]
-        C4 --> C5(["call onClose(reason)"])
+        C3 --> C4["move handler_ into a local<br/>(handler_ is now empty)"]
+        C4 --> C5(["call handler.onClosed(reason)"])
     end
 
     subgraph FLUSH ["closeAfterFlush(reason)"]
@@ -140,7 +141,7 @@ DISCONNECT frame).
 
 | Caller | Calls | When | Task |
 |---|---|---|---|
-| Broker `Session` | `connection->start(...)` | right after `TcpServer` accepted the socket and the factory created the Session | T15, T19 |
+| Broker `Session` | `connection->start(...)` | right after `TcpServer` accepted the socket and its `NewConnectionHandler` created the Session | T15, T19 |
 | Broker `Session` | `send(reply)` | inside `onFrame`, to answer a request: CONNACK, SUBACK, OK, ERROR | T19, T20 |
 | Broker `Session` | `send(MESSAGE)` | when the broker strand posts a delivery to this session's strand | T20 |
 | Client library | `connection->start(...)` | in `Client::connect()`, after the socket connected to the broker | T27 |
@@ -150,14 +151,14 @@ DISCONNECT frame).
 
 ```mermaid
 flowchart TD
-    subgraph ANY ["any io thread"]
-        A(["TcpServer::acceptLoop<br/>co_await acceptor.async_accept"]) --> B["new socket accepted"]
+    subgraph SRV ["server strand (TcpServer::executor())"]
+        A(["TcpServer::acceptLoop<br/>co_await acceptor.async_accept"]) --> B["new socket accepted<br/>(on the io_context's plain executor)"]
         B --> C["make_shared&lt;Connection&gt;(socket)"]
-        C --> D["factory(connection)"]
+        C --> D["handler.onNewConnection(connection)<br/>(broker: BrokerServer)"]
         D --> A
     end
     subgraph SS ["session strand (the connection's strand)"]
-        E["make_shared&lt;Session&gt;(connection, broker)"] --> F["connection->start(<br/>frame → session.onFrame,<br/>reason → session.onClosed)"]
+        E["make_shared&lt;Session&gt;(connection, broker)"] --> F["connection->start(session)<br/>Session implements ConnectionHandler,<br/>so frames go to session.onFrame"]
         F --> G(["Session waits for CONNECT"])
     end
     D --> E
