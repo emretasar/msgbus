@@ -36,4 +36,14 @@ TEST(Logging, InitTwiceWithoutShutdownReplacesLogger)
     logging::shutdown();
 }
 
+TEST(Logging, LoggingAfterShutdownIsSafe)
+{
+    logging::init(testOptions());
+    logging::shutdown();
+
+    // Must not crash. Code like a Connection's close() may log after shutdown().
+    spdlog::info("this message is dropped");
+    SUCCEED();
+}
+
 } // namespace

@@ -1,6 +1,6 @@
 # msgbus_net: Connection and TcpServer on top of Asio.
 add_library(msgbus_net
-    placeholder.cpp  # remove once the layer has its first real .cpp file
+    connection.cpp
 )
 add_library(msgbus::net ALIAS msgbus_net)
 
