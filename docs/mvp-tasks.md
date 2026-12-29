@@ -88,6 +88,7 @@ flowchart LR
 - **Errors:** decode and validation failures throw `msgbus::ProtocolError` (from T06). Async and network code uses `std::error_code`. Don't mix the two inside one function.
 - **Threading rule (ADR-0004):** never touch another strand's state directly. Use `asio::post`. Each class's header must say which strand or thread its methods must be called from.
 - **Logging:** use `spdlog` through the logging helper. Log per-frame detail at `trace`, connect and disconnect at `info`.
+- **Playground:** `apps/playground/main.cpp` (`msgbus_playground`) uses the classes built so far the way the real program will, and logs each step. When a task adds something a caller would use, add a short `showX()` step there. It's for reading and running, not for testing: the tests stay the proof.
 
 ### Definition of Done (all tasks)
 - [ ] Builds with `cmake --build --preset mingw-debug` and adds **no new warnings**.
