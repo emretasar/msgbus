@@ -300,7 +300,7 @@ Pattern extras: `orders.*` ✔, `orders.#` ✔, `#` ✔, `orders.#.x` ✘ (`#` n
 
 #### T16 · Raw test client and echo integration test ★★ · 3 h · deps: T12, T14, T15
 **Description.** Two pieces:
-1. `tests/support/raw_client.hpp/.cpp`: a simple test helper that integration tests will reuse. `RawClient::connect(port)`, `send(const ProtocolMessage&, corrId = 0)`, `sendRaw(std::span<const std::byte>)`, `std::optional<ProtocolMessage> receive(std::chrono::milliseconds timeout)` (with access to the last frame's header for the correlation id), and `bool waitClosed(timeout)`. Implement it with its own `io_context` and `run_for(timeout)` so tests never hang.
+1. `tests/support/raw_client.hpp/.cpp`: a simple test helper that integration tests will reuse. `RawClient::connect(port)`, `send(const ProtocolMessage&, corrId = 0)`, `sendRaw(std::span<const std::byte>)`, `std::optional<ProtocolMessage> receive(std::chrono::milliseconds timeout)`, `lastHeader()` (the last received frame's header, for the correlation id), `bool waitClosed(timeout)`, and `close()`. Implement it with its own `io_context` and `run_for(timeout)` so tests never hang.
 2. `tests/integration/test_echo.cpp`: a test-only echo server (TcpServer + Connections that `send` every received frame back).
 
 **Pass conditions:** the echo tests pass reliably; run the suite 20 times in a row with `ctest --repeat until-fail:20`.
