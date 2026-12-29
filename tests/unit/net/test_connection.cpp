@@ -2,14 +2,17 @@
 #include "msgbus/common/message.hpp"
 #include "msgbus/net/connection.hpp"
 #include "msgbus/protocol/frame.hpp"
+#include "msgbus/protocol/frame_reader.hpp"
 #include "run_until.hpp"
 #include "socket_pair.hpp"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -20,6 +23,7 @@ using msgbus::Bytes;
 using msgbus::ErrorCode;
 using msgbus::net::Connection;
 using msgbus::protocol::Frame;
+using msgbus::protocol::FrameReader;
 using msgbus::protocol::kHeaderSize;
 using msgbus::protocol::MessageType;
 using msgbus::testing::makeSocketPair;
@@ -206,6 +210,180 @@ TEST_F(ConnectionTest, DestroyedAfterPeerDisconnects)
     sockets.peer.close();
     EXPECT_TRUE(runUntil(io, [&] { return weak.expired(); }))
         << "the Connection is still alive after the peer disconnected";
+}
+
+// ---------------------------------------------------------------------------
+// Write side (T14)
+// ---------------------------------------------------------------------------
+
+// Runs `function` on the connection's strand and returns its result. Connection
+// methods must be called on the strand, so the tests do it this way too.
+template <typename Function>
+auto runOnStrand(asio::io_context& io, const std::shared_ptr<Connection>& connection,
+                 Function function)
+{
+    std::optional<decltype(function())> result;
+    asio::post(connection->executor(), [&] { result = function(); });
+    runUntil(io, [&] { return result.has_value(); });
+    return *result;
+}
+
+// The test's side of the socket: reads everything the Connection sends and cuts
+// it into frames, like a real client would.
+struct PeerInbox
+{
+    FrameReader frameReader;
+    std::vector<Frame> frames;
+    bool sawEof = false;
+};
+
+asio::awaitable<void> readIntoInbox(asio::ip::tcp::socket& peer, PeerInbox& inbox)
+{
+    std::vector<std::byte> chunk(64 * 1024);
+    while (true) {
+        auto [error, bytesRead] =
+            co_await peer.async_read_some(asio::buffer(chunk), asio::as_tuple(asio::use_awaitable));
+        if (error) {
+            inbox.sawEof = (error == asio::error::eof);
+            co_return;
+        }
+        inbox.frameReader.feed(std::span(chunk).first(bytesRead));
+        while (std::optional<Frame> frame = inbox.frameReader.next()) {
+            inbox.frames.push_back(std::move(*frame));
+        }
+    }
+}
+
+TEST_F(ConnectionTest, ThousandFramesArriveCompleteAndInOrder)
+{
+    auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
+    startRecording(connection, recorder);
+
+    PeerInbox inbox;
+    asio::co_spawn(io, readIntoInbox(sockets.peer, inbox), asio::detached);
+
+    // Random payload sizes from 0 to 4 KiB. A fixed seed makes every run the same.
+    std::mt19937 random(42);
+    std::uniform_int_distribution<std::size_t> payloadSize(0, 4096);
+
+    std::vector<Frame> sent;
+    for (std::uint32_t index = 0; index < 1000; ++index) {
+        Frame frame;
+        frame.header.type = MessageType::Message;
+        frame.header.correlationId = index;
+        frame.payload = Bytes(payloadSize(random), static_cast<std::byte>(index));
+        frame.header.payloadLength = static_cast<std::uint32_t>(frame.payload.size());
+        sent.push_back(frame);
+    }
+
+    // Queue all of them at once, so the write loop has to deal with a long outbox.
+    const bool allQueued = runOnStrand(io, connection, [&] {
+        bool ok = true;
+        for (const Frame& frame : sent) {
+            ok = ok && connection->send(frame);
+        }
+        return ok;
+    });
+    ASSERT_TRUE(allQueued);
+
+    ASSERT_TRUE(
+        runUntil(io, [&] { return inbox.frames.size() == sent.size(); }, std::chrono::seconds(10)));
+    EXPECT_EQ(inbox.frames, sent);
+    EXPECT_EQ(runOnStrand(io, connection, [&] { return connection->outboxBytes(); }), 0U);
+}
+
+TEST_F(ConnectionTest, SendRefusesFramesWhenOutboxIsFull)
+{
+    // Small socket buffers, so the operating system can't absorb much data and the
+    // outbox fills up quickly. The peer never reads.
+    sockets.accepted.set_option(asio::socket_base::send_buffer_size(4096));
+    sockets.peer.set_option(asio::socket_base::receive_buffer_size(4096));
+
+    constexpr std::size_t kLimit = 10 * 1024;
+    auto connection = std::make_shared<Connection>(std::move(sockets.accepted),
+                                                   msgbus::protocol::kDefaultMaxFrameSize, kLimit);
+    startRecording(connection, recorder);
+
+    Frame frame = makeFrame(1, std::string(1024, 'x'));
+
+    bool refused = false;
+    for (int attempt = 0; attempt < 10'000 && !refused; ++attempt) {
+        refused = !runOnStrand(io, connection, [&] { return connection->send(frame); });
+        io.poll(); // let the write loop move what it can into the socket
+    }
+
+    EXPECT_TRUE(refused) << "send() never returned false";
+    EXPECT_LE(runOnStrand(io, connection, [&] { return connection->outboxBytes(); }), kLimit);
+    EXPECT_EQ(recorder.closeCount, 0); // a full outbox alone doesn't close the connection
+}
+
+TEST_F(ConnectionTest, CloseAfterFlushDeliversQueuedFramesThenEof)
+{
+    auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
+    startRecording(connection, recorder);
+
+    PeerInbox inbox;
+    asio::co_spawn(io, readIntoInbox(sockets.peer, inbox), asio::detached);
+
+    Frame error = makeFrame(5, "bad topic");
+    error.header.type = MessageType::Error;
+
+    asio::post(connection->executor(), [&] {
+        connection->send(error);
+        connection->closeAfterFlush(ErrorCode::InvalidName);
+        EXPECT_FALSE(connection->send(makeFrame(6, "too late"))); // nothing after the last frame
+    });
+
+    ASSERT_TRUE(runUntil(io, [&] { return inbox.sawEof; }));
+    ASSERT_EQ(inbox.frames.size(), 1U);
+    EXPECT_EQ(inbox.frames.front(), error);
+    EXPECT_EQ(recorder.closeCount, 1);
+    EXPECT_EQ(recorder.closeReason, ErrorCode::InvalidName);
+}
+
+TEST_F(ConnectionTest, CloseAfterFlushWithEmptyOutboxClosesAtOnce)
+{
+    auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
+    startRecording(connection, recorder);
+
+    asio::post(connection->executor(), [&] { connection->closeAfterFlush(ErrorCode::Ok); });
+
+    ASSERT_TRUE(runUntil(io, [&] { return recorder.closeCount > 0; }));
+    EXPECT_EQ(recorder.closeReason, ErrorCode::Ok);
+}
+
+TEST_F(ConnectionTest, SendAfterCloseReturnsFalse)
+{
+    auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
+    startRecording(connection, recorder);
+
+    const bool accepted = runOnStrand(io, connection, [&] {
+        connection->close(ErrorCode::Ok);
+        return connection->send(makeFrame(1, "x"));
+    });
+
+    EXPECT_FALSE(accepted);
+}
+
+TEST_F(ConnectionTest, DestroyedAfterCloseWhileFramesAreQueued)
+{
+    // Both loops must end on close(), even with a full outbox and a peer that
+    // doesn't read, or they would keep the Connection alive forever.
+    std::weak_ptr<Connection> weak;
+    {
+        auto connection = std::make_shared<Connection>(std::move(sockets.accepted));
+        weak = connection;
+        connection->start([](Frame&&) {}, [](std::error_code) {});
+
+        asio::post(connection->executor(), [connection] {
+            for (int index = 0; index < 100; ++index) {
+                connection->send(makeFrame(1, std::string(4096, 'x')));
+            }
+            connection->close(ErrorCode::Ok);
+        });
+    }
+
+    EXPECT_TRUE(runUntil(io, [&] { return weak.expired(); }));
 }
 
 } // namespace
