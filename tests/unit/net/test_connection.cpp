@@ -289,7 +289,14 @@ TEST_F(ConnectionTest, ThousandFramesArriveCompleteAndInOrder)
     ASSERT_TRUE(
         runUntil(io, [&] { return inbox.frames.size() == sent.size(); }, std::chrono::seconds(10)));
     EXPECT_EQ(inbox.frames, sent);
-    EXPECT_EQ(runOnStrand(io, connection, [&] { return connection->outboxBytes(); }), 0U);
+
+    // The outbox must end up empty. Wait for it instead of checking once: the peer
+    // can read the last byte before the Connection has handled the "write finished"
+    // event that removes the frames from its outbox. On Windows this happens often.
+    const auto outboxIsEmpty = [&] {
+        return runOnStrand(io, connection, [&] { return connection->outboxBytes(); }) == 0;
+    };
+    EXPECT_TRUE(runUntil(io, outboxIsEmpty));
 }
 
 TEST_F(ConnectionTest, SendRefusesFramesWhenOutboxIsFull)
